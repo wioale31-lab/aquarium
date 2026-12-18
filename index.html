@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🐠 Аквариум</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #02121f; font-family: 'Segoe UI', sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #ui {
+    position: fixed; top: 16px; left: 16px; z-index: 10;
+    background: rgba(2, 20, 35, .65); backdrop-filter: blur(6px);
+    color: #cfeeff; padding: 12px 16px; border-radius: 12px;
+    border: 1px solid rgba(120, 200, 255, .25); user-select: none;
+    font-size: 14px; line-height: 1.6;
+  }
+  #ui b { color: #8fe3ff; }
+  #feedBtn {
+    margin-top: 8px; cursor: pointer; border: none; border-radius: 8px;
+    background: linear-gradient(135deg, #29b6f6, #0288d1); color: #fff;
+    padding: 8px 14px; font-size: 14px; font-weight: 600;
+  }
+  #feedBtn:hover { filter: brightness(1.15); }
+  #hint { font-size: 12px; color: #7fb8d4; }
+</style>
+</head>
+<body>
+<canvas id="tank"></canvas>
+<div id="ui">
+  <div><b>🐠 Аквариум</b> — рыбок: <span id="fishCount">0</span></div>
+  <div id="hint">Кликни по воде — покормить рыбок.<br>Зажми и проведи — создать течение.</div>
+  <button id="feedBtn">🍽 Кормить</button>
+</div>
+<script>
+const canvas = document.getElementById('tank');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const FISH_COUNT = 14;
+const fish = [];
+const bubbles = [];
+const foods = [];
+const weeds = [];
+const current = { x: 0, y: 0, power: 0 };
+const mouse = { down: false, x: 0, y: 0, px: 0, py: 0 };
+
+const PALETTE = [
+  { body: '#ff7043', fin: '#ff5722' }, { body: '#ffd54f', fin: '#ffb300' },
+  { body: '#4fc3f7', fin: '#0288d1' }, { body: '#ba68c8', fin: '#8e24aa' },
+  { body: '#4db6ac', fin: '#00897b' }, { body: '#f06292', fin: '#c2185b' },
+  { body: '#aed581', fin: '#689f38' }
+];
+
+function Fish() {
+  this.p = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+  this.size = rand(14, 34);
+  this.x = rand(50, W - 50);
+  this.y = rand(H * 0.15, H * 0.85);
+  this.angle = rand(0, Math.PI * 2);
+  this.speed = rand(1, 2.6);
+  this.turn = rand(-0.02, 0.02);
+  this.wiggle = rand(0, Math.PI * 2);
+  this.hunger = rand(0, 100);
+  this.flip = 1;
+}
+Fish.prototype.update = function (dt) {
+  if (this.hunger > 40 && foods.length) {
+    let best = null, bd = 1e9;
+    for (const f of foods) {
+      const d = Math.hypot(f.x - this.x, f.y - this.y);
+      if (d < bd) { bd = d; best = f; }
+    }
+    if (best) {
+      const ta = Math.atan2(best.y - this.y, best.x - this.x);
+      let da = ta - this.angle;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      this.angle += da * 0.08;
+      if (bd < this.size * 0.8) {
+        best.eaten = true;
+        this.hunger = 0;
+        this.burst = 90;
+      }
+    }
+  } else {
+    this.turn += rand(-0.01, 0.01);
+    this.turn = Math.max(-0.06, Math.min(0.06, this.turn));
+    this.angle += this.turn;
+    if (this.x < 60 || this.x > W - 60 || this.y < 50 || this.y > H - 40) {
+      const ta = Math.atan2(H / 2 - this.y, W / 2 - this.x);
+      let da = ta - this.angle;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      this.angle += da * 0.05;
+    }
+  }
+  const sp = this.speed * (this.burst > 0 ? 2.4 : 1) * dt;
+  if (this.burst > 0) this.burst--;
+  const vx = Math.cos(this.angle) * sp + current.x * current.power * 0.02;
+  const vy = Math.sin(this.angle) * sp + current.y * current.power * 0.02;
+  this.x += vx; this.y += vy;
+  this.flip = vx >= 0 ? 1 : -1;
+  this.wiggle += sp * 0.25;
+  this.hunger += 0.05 * dt;
+  this.x = Math.max(-40, Math.min(W + 40, this.x));
+  this.y = Math.max(20, Math.min(H + 40, this.y));
+};
+Fish.prototype.draw = function () {
+  const s = this.size;
+  ctx.save();
+  ctx.translate(this.x, this.y);
+  ctx.rotate(this.flip === 1 ? this.angle : Math.PI - this.angle);
+  ctx.scale(1, this.flip === 1 ? 1 : -1);
+  const wag = Math.sin(this.wiggle) * 0.4;
+  ctx.fillStyle = this.p.fin;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.6, 0);
+  ctx.lineTo(-s * 1.2, -s * 0.45 + wag * s * 0.3);
+  ctx.quadraticCurveTo(-s * 0.9, wag * s * 0.2, -s * 1.2, s * 0.45 + wag * s * 0.3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.25);
+  ctx.lineTo(-s * 0.35, -s * 0.7 + wag * s * 0.15);
+  ctx.lineTo(s * 0.15, -s * 0.4);
+  ctx.closePath();
+  ctx.fill();
+  const grad = ctx.createLinearGradient(-s, 0, s, 0);
+  grad.addColorStop(0, this.p.fin);
+  grad.addColorStop(0.4, this.p.body);
+  grad.addColorStop(1, this.p.body);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, s, s * 0.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.25)';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.15, -s * 0.18, s * 0.55, s * 0.2, -0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#102027';
+  ctx.beginPath();
+  ctx.arc(s * 0.68, -s * 0.12, s * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.9)';
+  ctx.beginPath();
+  ctx.arc(s * 0.71, -s * 0.15, s * 0.03, 0, Math.PI * 2);
+  ctx.fill();
+  if (this.hunger > 70) {
+    ctx.strokeStyle = 'rgba(255,255,255,.6)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(s * 0.95, s * 0.05, s * 0.13, 0, Math.PI);
+    ctx.stroke();
+  }
+  ctx.restore();
+};
+
+function Weed(x, h) {
+  this.x = x; this.h = h; this.phase = rand(0, Math.PI * 2);
+}
+Weed.prototype.draw = function (t) {
+  const segs = 8;
+  const sway = Math.sin(t * 0.001 + this.phase) * 14 + current.x * current.power * 0.15;
+  ctx.strokeStyle = this.h > 120 ? '#1b5e20' : '#2e7d32';
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(this.x, H);
+  let px = this.x, py = H;
+  for (let i = 1; i <= segs; i++) {
+    const f = i / segs;
+    const nx = this.x + sway * f * f + Math.sin(t * 0.0015 + this.phase + i) * 4;
+    const ny = H - this.h * f;
+    ctx.quadraticCurveTo(px + (nx - px) * 0.5, py, nx, ny);
+    px = nx; py = ny;
+  }
+  ctx.stroke();
+};
+
+function Bubble() {
+  this.reset = () => {
+    this.x = rand(20, W - 20);
+    this.y = H + rand(0, 200);
+    this.r = rand(1.5, 4.5);
+    this.spd = rand(0.5, 1.6);
+    this.wob = rand(0, Math.PI * 2);
+  };
+  this.reset();
+  this.y = rand(H * 0.4, H);
+}
+Bubble.prototype.update = function (dt) {
+  this.y -= this.spd * dt;
+  this.x += Math.sin(this.y * 0.02 + this.wob) * 0.4 + current.x * current.power * 0.01;
+  if (this.y < -10) this.reset();
+};
+Bubble.prototype.draw = function () {
+  ctx.strokeStyle = 'rgba(180, 225, 255, .5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+  ctx.stroke();
+};
+
+function Food(x, y) {
+  this.x = x; this.y = y;
+  this.vy = rand(0.3, 0.8);
+  this.vx = rand(-0.3, 0.3);
+  this.eaten = false;
+  this.life = 1200;
+}
+Food.prototype.update = function (dt) {
+  this.x += (this.vx + current.x * current.power * 0.02) * dt;
+  this.y += (this.vy + current.y * current.power * 0.02) * dt;
+  this.y = Math.min(this.y, H - 8);
+  this.life -= dt;
+  if (this.life <= 0) this.eaten = true;
+};
+
+for (let i = 0; i < FISH_COUNT; i++) fish.push(new Fish());
+for (let i = 0; i < 40; i++) bubbles.push(new Bubble());
+for (let x = 30; x < W; x += rand(60, 130)) weeds.push(new Weed(x, rand(60, 220)));
+
+function feed(x, y) {
+  for (let i = 0; i < 10; i++) foods.push(new Food(x + rand(-30, 30), y + rand(-10, 10)));
+}
+
+canvas.addEventListener('pointerdown', e => {
+  mouse.down = true; mouse.x = mouse.px = e.clientX; mouse.y = mouse.py = e.clientY;
+  feed(e.clientX, Math.min(e.clientY, H - 60));
+});
+canvas.addEventListener('pointermove', e => {
+  if (!mouse.down) return;
+  mouse.px = mouse.x; mouse.py = mouse.y;
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  current.x = mouse.x - mouse.px;
+  current.y = mouse.y - mouse.py;
+  current.power = Math.min(Math.hypot(current.x, current.y) * 4, 30);
+});
+addEventListener('pointerup', () => { mouse.down = false; current.power *= 0.9; });
+document.getElementById('feedBtn').addEventListener('click', () => {
+  feed(rand(W * 0.2, W * 0.8), rand(40, 100));
+});
+
+function drawBackground(t) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#04395e');
+  g.addColorStop(0.45, '#065a7e');
+  g.addColorStop(1, '#03273d');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  for (let i = 0; i < 4; i++) {
+    const y = (t * 0.012 + i * H / 4) % (H + 300) - 150;
+    ctx.fillStyle = 'rgba(120, 200, 255, .05)';
+    ctx.beginPath();
+    ctx.moveTo(-50, y);
+    ctx.bezierCurveTo(W * 0.3, y - 60, W * 0.6, y + 60, W + 50, y);
+    ctx.lineTo(W + 50, y + 90);
+    ctx.bezierCurveTo(W * 0.6, y + 30, W * 0.3, y + 150, -50, y + 90);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = '#12324a';
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let x = 0; x <= W; x += 40) ctx.lineTo(x, H - 26 - Math.sin(x * 0.01) * 10 - Math.sin(x * 0.037) * 6);
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#0b2438';
+  ctx.beginPath();
+  ctx.ellipse(W * 0.15, H - 18, 90, 30, 0, Math.PI, 0);
+  ctx.ellipse(W * 0.85, H - 14, 70, 22, 0, Math.PI, 0);
+  ctx.fill();
+}
+
+function drawSurface(t) {
+  ctx.strokeStyle = 'rgba(200, 240, 255, .35)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 10) {
+    const y = 26 + Math.sin(x * 0.02 + t * 0.002) * 5 + Math.sin(x * 0.05 - t * 0.003) * 3;
+    x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  const g = ctx.createLinearGradient(0, 0, 0, 120);
+  g.addColorStop(0, 'rgba(180, 230, 255, .22)');
+  g.addColorStop(1, 'rgba(180, 230, 255, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, 120);
+}
+
+function drawVignette() {
+  const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, H);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,10,20,.55)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+let last = performance.now();
+function loop(t) {
+  const dt = Math.min((t - last) / 16.7, 3);
+  last = t;
+  drawBackground(t);
+  for (const w of weeds) w.draw(t);
+  for (const b of bubbles) { b.update(dt); b.draw(); }
+  for (let i = foods.length - 1; i >= 0; i--) {
+    const f = foods[i];
+    f.update(dt);
+    ctx.fillStyle = '#c9a15a';
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    if (f.eaten) foods.splice(i, 1);
+  }
+  for (const fh of fish) { fh.update(dt); fh.draw(); }
+  if (!mouse.down) current.power *= 0.95;
+  drawSurface(t);
+  drawVignette();
+  document.getElementById('fishCount').textContent = fish.length;
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
